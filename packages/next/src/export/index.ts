@@ -726,9 +726,12 @@ async function exportAppImpl(
 
     // Let the workers know when the system runs low on memory, so they can
     // trade some speed for memory (see `onNotify` in ./worker).
-    const stopMemoryPressureMonitor = startMemoryPressureMonitor(
-      (notification) => worker.notifyAll(notification)
-    )
+    const stopMemoryPressureMonitor = nextConfig.experimental
+      .adaptBuildToMemoryPressure
+      ? startMemoryPressureMonitor((notification) =>
+          worker.notifyAll(notification)
+        )
+      : () => {}
 
     return (
       await Promise.all(

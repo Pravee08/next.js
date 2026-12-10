@@ -2,6 +2,8 @@ import fs from 'fs'
 import os from 'os'
 // Only used for Linux `/proc` and `/sys/fs/cgroup` paths.
 import { posix as path } from 'path'
+import v8 from 'v8'
+import { runInNewContext } from 'vm'
 import createDebug from 'next/dist/compiled/debug'
 
 const debug = createDebug('next:memory-pressure')
@@ -509,4 +511,42 @@ export async function waitWhileUnderMemoryPressure(
     }),
   ])
   clearInterval(timer)
+}
+
+let exposedGc: (() => void) | undefined
+
+/** What `getGc` returns when `gc()` can't be obtained: does nothing. */
+export const unavailableGc = (): void => {}
+
+/**
+ * Returns V8's `gc()`, or `unavailableGc` (a no-op) if it can't be obtained
+ * right now.
+ *
+ * `gc()` exists only with `--expose-gc`. Enabling the flag at runtime exposes
+ * it to contexts created afterwards, so we take it from a new context instead
+ * of making it a global that user code could see.
+ *
+ * This can only fail with `experimental.workerThreads`: V8 flags are
+ * process-wide, so another thread can turn the flag off again between our two
+ * calls, and the new context then has no `gc`. The no-op isn't cached, so
+ * the next call tries again.
+ */
+export function getGc(): () => void {
+  if (exposedGc) return exposedGc
+  const globalGc = (globalThis as { gc?: unknown }).gc
+  if (typeof globalGc === 'function') {
+    return (exposedGc = globalGc as () => void)
+  }
+  v8.setFlagsFromString('--expose-gc')
+  try {
+    const contextGc: unknown = runInNewContext(
+      'typeof gc === "function" ? gc : undefined'
+    )
+    if (typeof contextGc === 'function') {
+      return (exposedGc = contextGc as () => void)
+    }
+  } finally {
+    v8.setFlagsFromString('--no-expose-gc')
+  }
+  return unavailableGc
 }

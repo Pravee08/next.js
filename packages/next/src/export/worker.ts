@@ -23,8 +23,6 @@ process.env.NEXT_IS_EXPORT_WORKER = 'true'
 
 import { extname, join, dirname, sep } from 'path'
 import fs from 'fs/promises'
-import v8 from 'v8'
-import { runInNewContext } from 'vm'
 import { loadComponents } from '../server/load-components'
 import { isDynamicRoute } from '../shared/lib/router/utils/is-dynamic'
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
@@ -46,8 +44,10 @@ import { createIncrementalCache } from './helpers/create-incremental-cache'
 import { isDynamicUsageError } from './helpers/is-dynamic-usage-error'
 import { isBailoutToCSRError } from '../shared/lib/lazy-dynamic/bailout-to-csr'
 import {
+  getGc,
   isMemoryPressureNotification,
   type MemoryPressureLevel,
+  unavailableGc,
 } from '../lib/memory/pressure'
 import {
   turborepoTraceAccess,
@@ -673,39 +673,13 @@ export function onNotify(payload: unknown): void {
   }
 }
 
-let gc: (() => void) | undefined
 let gcCount = 0
 let gcTimeMs = 0
 
-/**
- * `gc()` exists only with `--expose-gc`. Enabling the flag at runtime exposes
- * it to contexts created afterwards, so we take it from a new context instead
- * of making it a global that user code could see.
- *
- * V8 flags are process-wide, so with `experimental.workerThreads` another
- * thread can turn the flag off again between our two calls. The new context
- * then has no `gc`; return `undefined` and try again next time rather than
- * throwing.
- */
-function getGc(): (() => void) | undefined {
-  const globalGc = (globalThis as { gc?: unknown }).gc
-  if (typeof globalGc === 'function') return globalGc as () => void
-  v8.setFlagsFromString('--expose-gc')
-  try {
-    const contextGc: unknown = runInNewContext(
-      'typeof gc === "function" ? gc : undefined'
-    )
-    return typeof contextGc === 'function'
-      ? (contextGc as () => void)
-      : undefined
-  } finally {
-    v8.setFlagsFromString('--no-expose-gc')
-  }
-}
-
 function collectGarbage(): void {
-  gc ??= getGc()
-  if (!gc) return
+  const gc = getGc()
+  // Not available right now (see `getGc`); don't count it as a collection.
+  if (gc === unavailableGc) return
   const start = performance.now()
   gc()
   gcTimeMs += performance.now() - start

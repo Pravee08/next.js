@@ -2069,13 +2069,23 @@ export default async function build(
       let shutdownPromise = Promise.resolve()
       // Turbopack keeps shutting down (e.g. persisting its cache) while the
       // build moves on. When memory is tight, hold off starting the next
-      // memory-hungry step until it has released its memory.
-      const waitForTurbopackShutdownUnderMemoryPressure = (nextStep: string) =>
-        waitWhileUnderMemoryPressure(shutdownPromise, () =>
+      // memory-hungry step until it has released its memory. A no-op for
+      // webpack, which has nothing to wait for.
+      const waitForTurbopackShutdownUnderMemoryPressure = async (
+        nextStep: string
+      ) => {
+        if (
+          bundler !== Bundler.Turbopack ||
+          !config.experimental.adaptBuildToMemoryPressure
+        ) {
+          return
+        }
+        await waitWhileUnderMemoryPressure(shutdownPromise, () =>
           Log.info(
             `Memory is low, waiting for Turbopack to release its memory before ${nextStep}`
           )
         )
+      }
       if (!isGenerateMode) {
         if (bundler === Bundler.Turbopack) {
           if (config.experimental.goRoutes) {

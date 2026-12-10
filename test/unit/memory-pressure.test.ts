@@ -1,11 +1,18 @@
 import fs from 'fs'
 import os from 'os'
+import v8 from 'v8'
+import { runInNewContext } from 'vm'
 import {
   type MemorySample,
   MemoryPressureTracker,
+  getGc,
   readMemorySample,
   startMemoryPressureMonitor,
+  unavailableGc,
 } from 'next/dist/lib/memory/pressure'
+
+// `getGc` takes `gc` from a new context; stub it to control what it finds.
+jest.mock('vm', () => ({ runInNewContext: jest.fn() }))
 
 const GiB = 1024 ** 3
 const bytes = (gib: number) => String(Math.round(gib * GiB))
@@ -286,6 +293,25 @@ describe('memory pressure', () => {
       const tracker = new MemoryPressureTracker()
       expect(tracker.update(sample(4, 4, { stallFull: 10 }))).toBe('critical')
       expect(tracker.update(sample(4, 4))).toBe('none')
+    })
+  })
+
+  describe('getGc', () => {
+    it('returns a no-op while gc is unavailable and retries later', () => {
+      const run = jest.mocked(runInNewContext)
+      const setFlags = jest.spyOn(v8, 'setFlagsFromString')
+      // Another worker thread turned `--expose-gc` off in between.
+      run.mockReturnValueOnce(undefined)
+      expect(getGc()).toBe(unavailableGc)
+      expect(setFlags).toHaveBeenLastCalledWith('--no-expose-gc')
+
+      const gc = jest.fn()
+      run.mockReturnValueOnce(gc)
+      getGc()()
+      expect(gc).toHaveBeenCalledTimes(1)
+      // Once found, `gc` is reused without creating another context.
+      expect(getGc()).toBe(gc)
+      expect(run).toHaveBeenCalledTimes(2)
     })
   })
 
